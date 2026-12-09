@@ -1,0 +1,13 @@
+/gong
+/dist/
+gong_*.txt
+gong_*.json
+gong_*.log
+gong_*_js/
+*.test
+*.out
+.DS_Store
+
+# testler (depoya girmez)
+*_test.go
+testdata/
