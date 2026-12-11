@@ -17,7 +17,8 @@ func (e *UsageError) Error() string { return e.Msg }
 //	gong <hedef|dosya|->... [-o dosya] [-l] [-v] [-q] [-w] [-h]
 //
 // Uzun adlar: --output --log --verbose --quiet --passive --help --noise --verify
-// --keep-js --no-json --map-guess --no-ast --depth N --rate N --version
+// --keep-js --no-json --map-guess --no-ast --no-inline --sarif --diff F --ignore F
+// --depth N --rate N --version
 func Parse(args []string, get Getenv) (*Config, error) {
 	c, err := LoadEnv(get)
 	if err != nil {
@@ -44,7 +45,7 @@ func Parse(args []string, get Getenv) (*Config, error) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		// --ad=deger bicimi (sadece deger alan uzun bayraklarda)
-		if k, v, ok := strings.Cut(a, "="); ok && (k == "--output" || k == "--depth" || k == "--rate") {
+		if k, v, ok := strings.Cut(a, "="); ok && (k == "--output" || k == "--depth" || k == "--rate" || k == "--diff" || k == "--ignore") {
 			args = append(args[:i:i], append([]string{k, v}, args[i+1:]...)...)
 			a = k
 		}
@@ -80,6 +81,24 @@ func Parse(args []string, get Getenv) (*Config, error) {
 			c.MapGuess = true
 		case "--no-ast":
 			c.AST = false
+		case "--no-inline":
+			c.Inline = false
+		case "--sarif":
+			c.SARIF = true
+		case "--diff":
+			v, err := need(i, a)
+			if err != nil {
+				return nil, err
+			}
+			c.Diff = v
+			i++
+		case "--ignore":
+			v, err := need(i, a)
+			if err != nil {
+				return nil, err
+			}
+			c.IgnoreFile, c.IgnoreExplicit = v, v != ""
+			i++
 		case "--depth":
 			n, err := num(i, a)
 			if err != nil {

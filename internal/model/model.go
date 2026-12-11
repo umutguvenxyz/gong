@@ -12,10 +12,11 @@ const (
 	KindCloud     Kind = "cloud"
 	KindSensitive Kind = "sensitive_file"
 	KindSourceMap Kind = "source_map"
+	KindGraphQL   Kind = "graphql"
 )
 
 // KindOrder, JSON raporunda bulgularin tur sirasi.
-var KindOrder = []Kind{KindSecret, KindEndpoint, KindWebSocket, KindCloud, KindSensitive}
+var KindOrder = []Kind{KindSecret, KindEndpoint, KindWebSocket, KindGraphQL, KindCloud, KindSensitive}
 
 // Level bir bulgunun seviyesidir. Degerler JSON'daki "level" alaniyla aynidir.
 type Level string
@@ -60,6 +61,7 @@ const (
 	ViaKatana  = "katana"
 	ViaPassive = "passive"
 	ViaMap     = "map"
+	ViaInline  = "inline" // HTML sayfasindaki <script> / gomulu JSON (katana'nin cektigi sayfa)
 )
 
 // MapSep, source map kaynaginin URL'sinde map URL'si ile kaynak yolunu ayirir:
@@ -71,6 +73,7 @@ const (
 	CtxRequest = "request" // fetch / axios / xhr.open / new WebSocket ... argumani: kesin endpoint
 	CtxImport  = "import"  // import / require / define argumani: modul yolu
 	CtxEvent   = "event"   // .on / addEventListener / emit ... argumani: olay adi
+	CtxRoute   = "route"   // rota tablosu ({path, component}) / Next.js sayfa listesi: uygulama sayfasi
 )
 
 // Source bir bulgunun geldigi JS (ya da source map kaynagi).

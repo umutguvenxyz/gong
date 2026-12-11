@@ -14,6 +14,8 @@ import (
 	"github.com/umutguvenxyz/gong/internal/crawl"
 	"github.com/umutguvenxyz/gong/internal/extract"
 	"github.com/umutguvenxyz/gong/internal/fetch"
+	"github.com/umutguvenxyz/gong/internal/ignore"
+	"github.com/umutguvenxyz/gong/internal/inline"
 	"github.com/umutguvenxyz/gong/internal/model"
 	"github.com/umutguvenxyz/gong/internal/report"
 	"github.com/umutguvenxyz/gong/internal/scope"
@@ -44,6 +46,15 @@ type scan struct {
 	nCrawl, nJS, nSkip      int
 	nQueue                  int
 	nOK, nErr, nAtla, nUniq int
+	// .gongignore ve DIFF
+	ign     *ignore.List
+	known   map[string]bool
+	nOld    int
+	nIgnore int
+
+	// inline (HTML sayfasindaki gomulu script'ler)
+	pageSeen                     map[string]bool
+	nPages, nInline, nInlineUniq int
 
 	rows    []report.Row
 	mapRefs []*sourcemap.Ref
@@ -71,6 +82,12 @@ func (s *scan) run(ctx context.Context) error {
 		ptool = " | pasif: " + s.passive.Name()
 	}
 	lg.say(fmt.Sprintf("# gong basladi: %s | hedef: %s | sonuc: %s%s%s", dateStr(s.started), s.desc, s.paths.txt, logTxt, ptool))
+	if s.ign != nil && len(s.ign.Rules) > 0 {
+		lg.say(fmt.Sprintf("    [i] %s: %d susturma kurali", s.ign.Path, len(s.ign.Rules)))
+	}
+	if s.known != nil {
+		lg.say(fmt.Sprintf("    [i] fark modu: %s (%d onceki bulgu); yeniler [yeni] etiketli", c.Diff, s.nOld))
+	}
 
 	// --- 1b) pasif kaynak: katana ile PARALEL ---
 	type passiveOut struct {
@@ -155,7 +172,7 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 	t0 := lg.elapsed()
 	kt := ""
 	if c.KTime > 0 {
-		kt = ", hedef basina max " + c.KTime.String()
+		kt = ", hedef basina max " + strings.TrimSuffix(strings.TrimSuffix(c.KTime.String(), "0s"), "0m")
 	}
 	lg.say(fmt.Sprintf("%s [*] 1/4 Katana crawl: %d hedef, derinlik=%d%s", lg.ts(), len(s.lines), c.Depth, kt))
 	if !c.Verbose {
@@ -199,6 +216,12 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 			lg.mu.Unlock()
 		}
 	}
+	inl := ""
+	if ps, ok := s.crawler.(crawl.PageSource); ok && c.Inline {
+		s.pageSeen = map[string]bool{}
+		ps.OnPage(s.onPage)
+		inl = "on"
+	}
 	err := s.crawler.Crawl(ctx, s.lines, emit)
 	if lg.progressOn() {
 		lg.mu.Lock()
@@ -206,6 +229,9 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 		lg.mu.Unlock()
 	}
 	lg.say(fmt.Sprintf("%s     -> %d URL gezildi, %d JS URL alindi, %d elendi (%ds)", lg.ts(), s.nCrawl, s.nJS, s.nSkip, lg.elapsed()-t0))
+	if inl != "" && s.nInline > 0 {
+		lg.say(fmt.Sprintf("%s     -> inline: %d sayfada %d gomulu script / JSON (%d benzersiz icerik; ek istek yok)", lg.ts(), s.nPages, s.nInline, s.nInlineUniq))
+	}
 	if s.nCrawl == 0 {
 		lg.say("    [!] katana hic URL dondurmedi. Hedefler erisilebilir mi? katana hata ciktisi:")
 		var errs []string
@@ -223,6 +249,39 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 		}
 	}
 	return js, err
+}
+
+// onPage katana'nin indirdigi HTML sayfasindaki gomulu script'leri kaydeder (scope ici,
+// sayfa basina bir kez). Cagrilar crawler tarafindan siralanir.
+func (s *scan) onPage(p crawl.Page) {
+	u := crawl.StripFragment(p.URL)
+	if u == "" || s.pageSeen[u] || !s.sc.InScope(u) {
+		return
+	}
+	s.pageSeen[u] = true
+	scripts := inline.Scripts(p.Body, int(s.c.MinJSSize))
+	if len(scripts) == 0 {
+		return
+	}
+	s.nPages++
+	for i, sc := range scripts {
+		h, existed, err := s.st.Put(sc.Body)
+		if err != nil {
+			s.lg.detail("    [inline] HATA  kaydedilemedi: " + err.Error() + "   " + u)
+			continue
+		}
+		s.nInline++
+		if !existed {
+			s.nInlineUniq++
+		}
+		ref := fmt.Sprintf("%s#inline-%d", u, i+1)
+		t := ""
+		if sc.Type != "" {
+			t = "  (" + sc.Type + ")"
+		}
+		s.lg.detail(fmt.Sprintf("    [inline] %dB  %s%s", len(sc.Body), ref, t))
+		s.rows = append(s.rows, report.Row{Hash: h, URL: ref, Via: model.ViaInline})
+	}
 }
 
 // mergePassive arsiv URL'lerini katana ile tekiller, filtreler, scope disini atar ve
@@ -374,7 +433,7 @@ func (s *scan) download(ctx context.Context, queue []job) {
 			s.mapRefs = append(s.mapRefs, r.ref)
 		}
 	}
-	s.nUniq = s.st.Len()
+	s.nUniq = s.st.Len() - s.nInlineUniq
 	lg.say(fmt.Sprintf("%s     -> %d indirildi (%d benzersiz icerik), %d hata, %d atlandi (%ds)", lg.ts(), s.nOK, s.nUniq, s.nErr, s.nAtla, lg.elapsed()-t0))
 }
 
@@ -516,7 +575,7 @@ func (s *scan) extract(ctx context.Context) {
 		}
 	}
 	results := make([]*extract.Result, len(list))
-	var done atomic.Int64
+	var done, ignored atomic.Int64
 	stop := lg.progress("araniyor:   ", len(list), func() int { return int(done.Load()) })
 	parallel(ctx, len(list), runtime.NumCPU(), func(i int) {
 		defer done.Add(1)
@@ -526,6 +585,9 @@ func (s *scan) extract(ctx context.Context) {
 			return
 		}
 		res := s.eng.Analyze(b)
+		if n := s.ign.Apply(res.Findings); n > 0 {
+			ignored.Add(int64(n))
+		}
 		results[i] = res
 		if !c.KeepJS {
 			s.st.Remove(w.hash)
@@ -551,6 +613,10 @@ func (s *scan) extract(ctx context.Context) {
 		}
 	})
 	stop()
+	s.nIgnore = int(ignored.Load())
+	if s.nIgnore > 0 {
+		lg.detail(fmt.Sprintf("    [ignore] %d bulgu .gongignore ile susturuldu ([gurultu:%s])", s.nIgnore, ignore.Label))
+	}
 	s.results = map[string][]model.Finding{}
 	for i, r := range results {
 		if r != nil {
@@ -596,7 +662,7 @@ func (s *scan) verifyRefs(ctx context.Context) {
 	var cands []cand
 	for _, h := range hashes {
 		for _, f := range s.results[h] {
-			if f.Kind == model.KindSensitive {
+			if f.Kind == model.KindSensitive && f.Noise == "" { // susturulan referansa istek yok
 				cands = append(cands, cand{f.Category, f.Value, scope.Join(base[h], f.Value)})
 			}
 		}

@@ -25,6 +25,8 @@ Kullanim:  gong <hedef|dosya|->... [-o sonuc.txt] [-l] [-v] [-q] [-w] [-h]
       --noise      GURULTU=1 ile ayni      --verify   VERIFY=1 ile ayni
       --keep-js    KEEP_JS=1 ile ayni      --no-json  JSON=0 ile ayni
       --map-guess  MAP_GUESS=1 ile ayni    --no-ast   AST=0 ile ayni
+      --no-inline  INLINE=0 ile ayni       --sarif    SARIF=1 ile ayni
+      --diff F     DIFF=F (onceki JSON)    --ignore F IGNORE_FILE=F
       --depth N    DEPTH=N                 --rate N   RATE=N
       --version    surumu yaz
   -h, --help       bu yardimi goster
@@ -36,8 +38,9 @@ Ayarlar (env; bayraklar env'in ustune yazar). "+..." = varsayilana ekle, "" = ka
 ayarlarda), aksi halde yerine gecer:`
 
 const usageTail = `
-Rapor: 1) secret  2) endpoint ([ws] WebSocket, [istek] AST: fetch/axios/xhr argumani)
-       3) bulut  4) hassas dosya referanslari  5) source map
+Rapor: 1) secret  2) endpoint ([ws] WebSocket, [istek] AST: fetch/axios/xhr argumani,
+       [rota] uygulama sayfasi)  3) bulut  4) hassas dosya referanslari  5) source map
+       6) GraphQL operasyonlari
 JSON:  <ad>.json (tool, started, finished, args, targets, summary, findings[]); ozet sayilari
        metin raporla aynidir. Gurultu sayilan bulgular JSON'da "noise": "<kural>" ile kalir.
 
@@ -45,8 +48,10 @@ Ornekler:
   gong hedef.com
   gong domains.txt -w -l -o sonuc.txt
   subfinder -d hedef.com | gong
-  DEPTH=5 KTIME=5m gong domains.txt -l
-  KEEP_JS=1 gong domains.txt -q`
+  DEPTH=3 KTIME=10m gong domains.txt -l   # daha derin / uzun crawl
+  KTIME=0 gong hedef.com                  # sure siniri yok
+  KEEP_JS=1 gong domains.txt -q
+  gong hedef.com --diff dunku.json --sarif`
 
 // Usage -h ciktisi: tum env degiskenleri Vars tablosundan gelir.
 func Usage() string {

@@ -58,10 +58,10 @@ const (
 
 // Vars gong'un okudugu TUM env degiskenleri.
 var Vars = []Var{
-	{Name: "DEPTH", Default: "3", Group: gCrawl, Help: "katana crawl derinligi"},
+	{Name: "DEPTH", Default: "2", Group: gCrawl, Help: "katana crawl derinligi (bash surumunde 3; 3+ buyuk sitelerde binlerce istek demek)"},
 	{Name: "CONC", Default: "20", Group: gCrawl, Help: "katana: hedef basina es zamanli istek"},
 	{Name: "KPAR", Default: "10", Group: gCrawl, Help: "katana: ayni anda taranan hedef sayisi"},
-	{Name: "KTIME", Default: "", Group: gCrawl, Help: "katana: hedef basina max crawl suresi (orn 5m). bos = sinirsiz"},
+	{Name: "KTIME", Default: "2m", Mode: ModeUnsetDefault, Group: gCrawl, Help: "katana: hedef basina max crawl suresi (30s, 5m, 1h). \"\" ya da 0 = sinirsiz (bash surumunde varsayilan sinirsizdi)"},
 	{Name: "DL_JOBS", Default: "32", Group: gCrawl, Help: "paralel indirme sayisi"},
 	{Name: "RATE", Default: "0", Group: gCrawl, Help: "saniyede en fazla istek (crawl + indirme + map; 0 = sinirsiz; katana'da 0 -> 150)"},
 	{Name: "UA", Default: "Mozilla/5.0 ...", Group: gCrawl, Help: "indirmede kullanilan User-Agent", def: func() string { return DefaultUA }},
@@ -69,6 +69,7 @@ var Vars = []Var{
 	{Name: "P_MAXTIME", Default: "10", Group: gCrawl, Help: "pasif (arsiv) URL'ler icin indirme zaman asimi (sn)"},
 	{Name: "MIN_JS_SIZE", Default: "20", Group: gCrawl, Help: "bundan kucuk (byte) JS atlanir (\"cok kucuk\"); sadece bosluk / ; / {} / yorum = \"bos icerik\""},
 	{Name: "MAX_JS_SIZE", Default: "50000000", Group: gCrawl, Help: "bundan buyuk (byte) JS indirilmez (\"cok buyuk\")"},
+	{Name: "INLINE", Default: "1", Group: gCrawl, Help: "0 = crawl edilen HTML sayfalarindaki gomulu <script> / JSON bloklarini tarama (ek istek atmaz)"},
 	{Name: "KEEP_JS", Default: "0", Group: gCrawl, Help: "1 = indirilen JS'leri sonuc dosyasinin yanina kaydet (<ad>_js/)"},
 	{Name: "BEAUTIFY", Default: "0", Group: gCrawl, Help: "Go surumunde ANLAMSIZ (kabul edilir, yok sayilir): bulgular beautify'dan bagimsizdir"},
 	{Name: "BEAUTIFY_MAX", Default: "3000000", Group: gCrawl, Help: "Go surumunde anlamsiz (bash uyumlulugu icin kabul edilir)"},
@@ -81,6 +82,9 @@ var Vars = []Var{
 	{Name: "KATLA_ESIK", Default: "25", Group: gReport, Help: "ayni JS'te ayni kaliptan (views/**/*.html; dil: ./{lang}/*.json -> 3) bu sayidan fazla endpoint varsa katlanir. 0 = kapali"},
 	{Name: "KATLA_ORNEK", Default: "10", Group: gReport, Help: "katlanan kaliptan metne yazilan ornek sayisi (tam liste JSON'da)"},
 	{Name: "JSON", Default: "1", Group: gReport, Help: "0 = <ad>.json yazma"},
+	{Name: "SARIF", Default: "0", Group: gReport, Help: "1 = <ad>.sarif da yaz (GitHub code scanning / CI; secret, hassas dosya, bulut, graphql, source map)"},
+	{Name: "DIFF", Default: "", Group: gReport, Help: "onceki taramanin JSON'u: onda olmayan bulgular [yeni] etiketlenir (JSON: \"new\": true)"},
+	{Name: "IGNORE_FILE", Default: ".gongignore", Mode: ModeUnsetDefault, Group: gReport, Help: "susturma kurallari (satir basina [tur[/kategori]: ]regex); eslesen bulgu [gurultu:gongignore] olur. \"\" = kapat"},
 
 	{Name: "API_RE", Default: "...", Mode: ModeEmptyDefault, Group: gEP, Help: "endpoint aday regex'i (genis yakalama; tirnakli yol/URL + eski api desenleri)", def: func() string { return DefaultAPIRE }},
 	{Name: "NOISE_RE", Default: "...", Mode: ModeEmptyDefault, Group: gEP, Help: "endpoint adayi bu regex'e uyarsa atilir (3rd-party, statik dosya, MIME ...)", def: func() string { return DefaultNoiseRE }},
@@ -131,6 +135,7 @@ type Config struct {
 	MinJSSize         int64
 	MaxJSSize         int64
 	KeepJS            bool
+	Inline            bool
 
 	VendorRE, VendorPathRE, InfraRE string
 
@@ -138,6 +143,10 @@ type Config struct {
 	Gurultu               bool
 	KatlaEsik, KatlaOrnek int
 	JSON                  bool
+	SARIF                 bool
+	Diff                  string
+	IgnoreFile            string
+	IgnoreExplicit        bool // dosya acikca verildi: yoksa hata
 
 	// endpoint
 	APIRE, NoiseRE string
@@ -230,11 +239,13 @@ func LoadEnv(get Getenv) (*Config, error) {
 		DLJobs: l.num("DL_JOBS"), Rate: l.num("RATE"), UA: l.str("UA"),
 		Passive: l.flag("PASSIVE"), PMaxTime: time.Duration(l.num("P_MAXTIME")) * time.Second,
 		MinJSSize: l.num64("MIN_JS_SIZE"), MaxJSSize: l.num64("MAX_JS_SIZE"), KeepJS: l.flag("KEEP_JS"),
+		Inline: strings.TrimSpace(l.str("INLINE")) != "0",
 
 		VendorRE: l.str("VENDOR_RE"), VendorPathRE: l.str("VENDOR_PATH_RE"), InfraRE: l.str("INFRA_RE"),
 
 		Gurultu: l.flag("GURULTU"), KatlaEsik: l.num("KATLA_ESIK"), KatlaOrnek: l.num("KATLA_ORNEK"),
-		JSON: strings.TrimSpace(l.str("JSON")) != "0",
+		JSON: strings.TrimSpace(l.str("JSON")) != "0", SARIF: l.flag("SARIF"),
+		Diff: strings.TrimSpace(l.str("DIFF")), IgnoreFile: strings.TrimSpace(l.str("IGNORE_FILE")),
 
 		APIRE: l.str("API_RE"), NoiseRE: l.str("NOISE_RE"), ScopeOnly: strings.TrimSpace(l.str("SCOPE_ONLY")) == "1",
 		CloudRE: l.str("CLOUD_RE"), Strict: strings.TrimSpace(l.str("STRICT")) == "1", ModuleNSRE: l.str("MODULE_NS_RE"),
@@ -253,6 +264,9 @@ func LoadEnv(get Getenv) (*Config, error) {
 	_ = l.str("BEAUTIFY")     // Go'da anlamsiz: kabul edilir, yok sayilir
 	_ = l.str("BEAUTIFY_MAX") // ayni
 
+	if v, ok := get("IGNORE_FILE"); ok && strings.TrimSpace(v) != "" {
+		c.IgnoreExplicit = true
+	}
 	if kt := strings.TrimSpace(l.str("KTIME")); kt != "" {
 		d, err := ParseDuration(kt)
 		if err != nil {

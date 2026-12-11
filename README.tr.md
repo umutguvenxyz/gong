@@ -10,13 +10,16 @@ scope dışı hiçbir hosta istek atmadan.
 
 | Ne | Örnek |
 |---|---|
-| **Secret / token** | AWS, Google, GitHub, Slack, Stripe anahtarları, JWT, private key; `isim: "değer"` atamaları isim **ve** değerle seviyelendirilir |
-| **Endpoint** | API yolları, göreli yollar, scope içi mutlak URL'ler, WebSocket; AST gerçek istekleri (`fetch`, `axios`, `xhr.open` …) işaretler |
+| **Secret / token** | ~50 bilinen format (AWS, Azure, Google, GitHub/GitLab, Slack, Stripe, OpenAI/Anthropic, SendGrid, Twilio, npm, şifreli bağlantı dizesi, JWT, PEM/PGP …); base64'lü (`atob(…)`, `Basic …`) ve parçalı (`"AK"+"IA…"`) anahtarlar; `isim: "değer"` atamaları isim **ve** değerle seviyelendirilir, servis adıyla etiketlenir (`algoliaAdminKey` → `[algolia]`) |
+| **Endpoint** | API yolları, göreli yollar, scope içi mutlak URL'ler, WebSocket; AST gerçek istekleri (`fetch`, `axios`, `xhr.open`, `new Request`, `location.href = …` …) işaretler ve sabitleri çözer (`BASE + "/users"`) |
+| **Rota** | React / Vue / Angular rota tablolarından ve Next.js build manifest'inden uygulama sayfaları (`[rota]`) |
+| **GraphQL** | query / mutation / subscription adları (metin ve derlenmiş `graphql-tag` biçimi) |
 | **Bulut servisleri** | Firebase, S3, Azure Blob, GCS … (scope dışı olsa da) |
 | **Hassas dosya referansları** | `.env`, `backup.zip`, `.sql`, `.pem`, `.git/config` … (istenirse doğrulanır) |
 | **Source map** | başlık / yorum / gömülü / tahmin; orijinal kaynaklar aynı analizden geçer |
+| **Inline script** | gezilen sayfalardaki `<script>` blokları ve gömülü JSON (`__NEXT_DATA__`, `window.__CONFIG__` …) — ek istek yok |
 
-Çıktı: insan için metin (`sonuc.txt`) + makine için JSON (`sonuc.json`).
+Çıktı: insan için metin (`sonuc.txt`) + makine için JSON (`sonuc.json`) + istenirse SARIF (`sonuc.sarif`).
 
 > Sadece izinli olduğun hedeflerde (bug bounty scope'u / kendi sistemlerin) kullan.
 
@@ -35,26 +38,51 @@ Tek binary; `katana`, `curl`, `jq`, `python3` gerekmez (katana kütüphane olara
 gong hedef.com
 gong domains.txt -w -l -o sonuc.txt
 subfinder -d hedef.com | gong
-DEPTH=5 KTIME=5m gong domains.txt -l
+DEPTH=3 KTIME=10m gong domains.txt -l   # daha derin / uzun (varsayılan: DEPTH=2, KTIME=2m)
+KTIME=0 gong hedef.com                  # süre sınırı yok
 VERIFY=1 gong hedef.com           # hassas dosya referanslarını kontrol et (HEAD + Range 0-2047)
+gong hedef.com --diff dunku.json  # önceki taramada olmayan bulguları [yeni] diye işaretle
+gong hedef.com --sarif            # sonuc.sarif de yaz (GitHub code scanning / CI)
 gong -h                           # tüm bayraklar ve ayarlar
 ```
 
 Bash sürümünün **tüm env değişkenleri aynı adla ve aynı anlamla** çalışır. `+...` varsayılana ekler, `""`
 (bash'te `${X-v}` olan değişkenlerde) kuralı kapatır, diğer değerler yerine geçer. `BEAUTIFY` kabul edilir ve
-yok sayılır. Yeni: `RATE` (crawl + indirme için saniyede istek), `AST`, `AST_MAX`. Uzun bayraklar:
-`--output --log --verbose --quiet --passive --noise --verify --keep-js --no-json --map-guess --no-ast --depth --rate`.
-Her env değişkeni `gong -h`'de listelenir (eksik olursa test kırılır).
+yok sayılır. Yeni: `RATE` (crawl + indirme için saniyede istek), `AST`, `AST_MAX`, `INLINE`, `SARIF`, `DIFF`,
+`IGNORE_FILE`. Uzun bayraklar: `--output --log --verbose --quiet --passive --noise --verify --keep-js --no-json
+--map-guess --no-ast --no-inline --sarif --diff F --ignore F --depth --rate`. Her env değişkeni `gong -h`'de listelenir.
+
+### `.gongignore`
+
+Bilinen yanlış pozitifleri siler değil **susturur**: eşleşen bulgu `gongignore` gürültü etiketi alır (metinde
+gizli, `--noise` ile görünür, JSON'da durur). Varsayılan dosya `./.gongignore`; `--ignore F` / `IGNORE_FILE=F`
+ile değişir, `IGNORE_FILE=""` kapatır. Satır başına bir kural, `#` yorum:
+
+```
+^/static/                         # her tür: değere Go regex'i
+endpoint: ^/assets/
+secret: AKIAIOSFODNN7EXAMPLE      # sadece secret
+secret/atama: ^recaptcha          # sadece "atama" kategorisindeki secret
+```
+
+Türler: `secret endpoint websocket cloud sensitive_file graphql`. Susturulan hassas dosyalar doğrulanmaz.
 
 ## Rapor
 
 Metin biçimi **bash sürümüyle aynıdır** (bölüm 1-5, `[seviye][tur]`, `<= url`, `===== host =====`,
-`[url]  (+N URL: …)`, `[ws]`, `[zayif]`, `#   [katlandi] …`, `(+N kaynak)`, `[N dosya]`). Bilinçli tek ek:
-AST'nin `request` bağlamlı endpoint'leri bloğun **en üstünde** `[istek]` etiketiyle yazılır.
+`[url]  (+N URL: …)`, `[ws]`, `[zayif]`, `#   [katlandi] …`, `(+N kaynak)`, `[N dosya]`). Ekler:
+
+- AST'nin `request` bağlamlı endpoint'leri bloğun **en üstünde** `[istek]`, ardından rotalar `[rota]` etiketiyle.
+- Bölüm 6: GraphQL operasyonları.
+- Inline script'ler sayfalarının altında: `[https://hedef.com/login (inline)]`; JSON kaynağında `"via": "inline"`
+  ve `#inline-N` (sayfanın N. bloğu).
+- `--diff` ile yeni bulgular `[yeni]` önekiyle; başlıkta kaç tane olduğu yazar.
 
 JSON: `tool, version, started, finished, args, targets, summary{…}, findings[]`; bulgu alanları
-`type, category, level, value, domain, sources[{url,hash,via,map_source?}], noise?, weak?, context?, verify?, map?`.
-Özet sayıları metin raporla birebir aynıdır (test edilir) ve `GURULTU`'dan bağımsızdır.
+`type, category, level, value, domain, sources[{url,hash,via,map_source?}], noise?, weak?, context?, verify?, map?, new?`.
+`type`: `secret endpoint websocket graphql cloud sensitive_file source_map`; `context`: `request route import event`;
+`via`: `katana passive map inline`. Özette `inline_scripts`, `graphql` ve (`--diff` ile) `new` alanları var.
+Özet sayıları metin raporla birebir aynıdır ve `GURULTU`'dan bağımsızdır.
 
 ## Değişmez ilkeler
 
@@ -63,7 +91,7 @@ JSON: `tool, version, started, finished, args, targets, summary{…}, findings[]
 3. **Bilinen formatlı secret'lar (`[yuksek]`) gürültü kuralına girmez** (tek istisna: gövdesi olmayan PEM başlığı).
 4. **Secret kökü taşıyan isimlere ve sıcak segmentli yollara gürültü kuralı uygulanmaz.**
 5. **Scope disiplini:** scope dışı hosta hiçbir zaman istek atılmaz; yönlendirmeler elle izlenir; `--verify` varsayılan kapalı.
-6. **Testler internete çıkmaz;** fixture'larda gerçek hedef verisi yok.
+   Inline script'ler crawler'ın zaten indirdiği sayfalardan alınır (yeni istek yok), sadece scope içi sayfalardan.
 
 ## Mimari ve AST
 
@@ -72,13 +100,23 @@ Paket yapısı, boru hattı, AST bağlam tablosu, gürültü kuralı adları ve 
 
 - `internal/noise`: tüm gürültü kuralları; her kural ayrı, adlandırılmış, belgelenmiş fonksiyon, tabloya kayıtlı.
 - AST (`github.com/tdewolff/parse/v2/js`, saf Go, cgo yok) bash regex çıkarıcısının **üstüne** eklenen bir
-  katmandır: regex her zaman çalışır, AST bağlam (`request` / `import` / `event`) ve birleşik yollar
-  (`"/api/" + v + "/users"` → `/api/${v}/users`) ekler. Bozuk JS / JSON / çok büyük dosyada sonuç kaybolmaz.
-- Secret'lar her zaman ham dosyada taranır.
+  katmandır: regex her zaman çalışır, AST bağlam (`request` / `route` / `import` / `event`), birleşik yollar
+  (`"/api/" + v + "/users"` → `/api/${v}/users`) ve sabit takibi (`const BASE = "/api"; fetch(BASE + "/users")` →
+  `/api/users`; sadece bir kez tanımlanıp hiç değişmeyen değişkenler, kapsam doğru) ekler. Bozuk JS / JSON / çok
+  büyük dosyada sonuç kaybolmaz.
+- Secret'lar her zaman ham dosyada taranır; AST ayrıca parçalı birleştirmeleri (`"AK" + "IA…"`, `[…].join("")`) tarar.
+- Yeni gürültü etiketleri: `next-ic` (manifest'teki Next.js `/_app`, `/_error`), `gongignore` (kullanıcı kuralı).
 
 ## Bash sürümünden bilinçli farklar
 
-- AST katmanı (`context`, `[istek]`, birleşik yollar). `AST=0` ile çıktı bash ile aynıdır.
+- AST katmanı (`context`, `[istek]`, `[rota]`, birleşik yollar, sabitler).
+- Daha fazla tespit: 9 yerine ~50 bilinen secret formatı, base64 / Basic auth çözme, servis etiketli atamalar,
+  GraphQL (bölüm 6), Next.js rotaları, inline script'ler. `AST=0` ile endpoint'ler bash ile aynıdır; secret'lardaki
+  fark sadece eklemeler (yeni formatlar, çözülen değerler) ve adında servis geçen atamaların kategorisidir
+  (`[atama]` yerine `[stripe]`, seviye aynı).
+- Yeni çıktılar: SARIF, `--diff`, `.gongignore`.
+- Daha güvenli crawl varsayılanları: `DEPTH=2` (bash: 3) ve hedef başına `KTIME=2m` (bash: sınırsız). Derinlik 3 +
+  JS taraması büyük / SPA sitelerde binlerce istek demek; eski davranış için `DEPTH=3 KTIME=0`.
 - Pasif (arşiv) URL'leri istekten önce scope kontrolünden geçer; canlılık kontrolü yerleşik (httpx gerekmez).
 - Çıktı deterministiktir (işçi bitiş sırasına bağlı değil).
 - Sayılar `GURULTU`'dan tamamen bağımsızdır.
@@ -86,23 +124,12 @@ Paket yapısı, boru hattı, AST bağlam tablosu, gürültü kuralı adları ve 
   endpoint'tir, secret değil; bash bunu `[supheli]` gösteriyordu. Silinmez, JSON'da `noise` ile kalır.
 - JSON `sources` sadece bulguyu gerçekten içeren içeriklerin URL'lerini listeler; `version` alanı eklendi.
 
-## Testler
-
-```sh
-go test ./...
-go test -race ./...
-GONG_BASH=/yol/bulur go test ./internal/runner -run Equivalence -v   # bash ⇔ Go eşdeğerlik
-GONG_PERF=1 GONG_BASH=/yol/bulur go test ./internal/runner -run Performance -v
-```
-
-Bash `tests/run.sh` vakalarının hepsi Go table-driven testlerine birebir taşındı; korpus (drop sızıntısı 0,
-keep kaybı 0); `httptest` ile uçtan uca senaryolar; aynı fixture sitesinde bash ⇔ Go eşdeğerlik testi
-(`AST=0`'da bulgu kümesi ve özet birebir aynı).
-
 ## Performans
 
-80 dosya / 14.3 MB sentetik korpus, Apple M1: bash **10.1 sn**, Go **1.8 sn** (AST açık ya da kapalı) —
-iki sürüm aynı özeti ve bulgu kümesini üretir.
+80 dosya / 14.3 MB sentetik korpus, Apple M1: bash **10.4 sn**, Go **1.8 sn** (`AST=0`) / **1.9 sn** (`AST=1`).
+`SECRET_RE` üst düzey `|`'lerden bölünür: sabit önekli dallar (`AKIA`, `ghp_`, `sk-ant-` …) `bytes.Index` ile
+bulunup sadece orada denenir, öneksizler tek küçük regex olarak çalışır; birleştirme `grep -o` anlamını birebir
+korur. ~50 format böylece ilk sürümdeki 9 dallı tek regex'ten bile hızlı taranır.
 
 ## Lisans
 

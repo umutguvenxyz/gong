@@ -1,13 +1,14 @@
 // Package runner gong'un uctan uca akisini yonetir:
 //
 //	hedefler -> scope -> crawl (+ pasif) -> JS filtresi -> indirme -> source map ->
-//	analiz -> (dogrulama) -> rapor (metin + JSON + log)
+//	analiz -> .gongignore -> (dogrulama) -> rapor (metin + JSON + SARIF + log; DIFF ile [yeni])
 //
 // Asamalar sirali, her asamanin ici paraleldir; terminal / log satirlari bash ile aynidir.
 package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"github.com/umutguvenxyz/gong/internal/crawl"
 	"github.com/umutguvenxyz/gong/internal/extract"
 	"github.com/umutguvenxyz/gong/internal/fetch"
+	"github.com/umutguvenxyz/gong/internal/ignore"
+	"github.com/umutguvenxyz/gong/internal/report"
 	"github.com/umutguvenxyz/gong/internal/scope"
 	"github.com/umutguvenxyz/gong/internal/store"
 )
@@ -112,7 +115,7 @@ func inputs(o *Options) (lines []string, desc string, err error) {
 }
 
 // outPaths sonuc / log / json / js klasoru yollari.
-type outPaths struct{ txt, base, log, json, jsDir string }
+type outPaths struct{ txt, base, log, json, sarif, jsDir string }
 
 func paths(c *config.Config, now time.Time) (outPaths, error) {
 	out := c.Output
@@ -120,7 +123,7 @@ func paths(c *config.Config, now time.Time) (outPaths, error) {
 		out = "gong_" + now.Format("20060102_150405") + ".txt"
 	}
 	base := strings.TrimSuffix(out, ".txt")
-	p := outPaths{txt: out, base: base, json: base + ".json", jsDir: base + "_js"}
+	p := outPaths{txt: out, base: base, json: base + ".json", sarif: base + ".sarif", jsDir: base + "_js"}
 	if c.Log {
 		p.log = base + ".log"
 	}
@@ -170,6 +173,14 @@ func Run(ctx context.Context, o *Options) error {
 	if err != nil {
 		return fail("gecersiz VENDOR_RE / VENDOR_PATH_RE / INFRA_RE: " + err.Error())
 	}
+	ign, err := ignore.Load(c.IgnoreFile, c.IgnoreExplicit)
+	if err != nil {
+		return fail("IGNORE_FILE okunamadi: " + err.Error())
+	}
+	known, nOld, err := loadDiff(c.Diff)
+	if err != nil {
+		return fail("DIFF okunamadi: " + err.Error())
+	}
 	st, err := store.New()
 	if err != nil {
 		return fail("gecici klasor olusturulamadi: " + err.Error())
@@ -183,7 +194,7 @@ func Run(ctx context.Context, o *Options) error {
 
 	s := &scan{
 		o: o, c: c, lg: lg, sc: sc, eng: eng, st: st, jsFilter: jsFilter, paths: p,
-		lines: lines, hosts: hosts, desc: desc,
+		lines: lines, hosts: hosts, desc: desc, ign: ign, known: known, nOld: nOld,
 		client: fetch.New(c.UA, sc, c.Rate),
 	}
 	if o.Crawler == nil {
@@ -203,6 +214,29 @@ func Run(ctx context.Context, o *Options) error {
 		return &ExitError{Code: 130, Msg: ""}
 	}
 	return err
+}
+
+// loadDiff onceki taramanin JSON'undan bulgu anahtarlarini okur ("" = fark modu kapali).
+func loadDiff(path string) (map[string]bool, int, error) {
+	if path == "" {
+		return nil, 0, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	var d report.Document
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, 0, fmt.Errorf("%s: gong JSON raporu degil: %v", path, err)
+	}
+	if d.Tool != "gong" && d.Tool != "bulur" {
+		return nil, 0, fmt.Errorf("%s: gong JSON raporu degil (tool=%q)", path, d.Tool)
+	}
+	known := make(map[string]bool, len(d.Findings))
+	for _, f := range d.Findings {
+		known[report.DiffKey(f.Type, f.Category, f.Value)] = true
+	}
+	return known, len(d.Findings), nil
 }
 
 // Main cmd/gong icin: hata mesajini / kullanimi yazar, cikis kodunu dondurur.

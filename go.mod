@@ -6,6 +6,7 @@ require (
 	github.com/projectdiscovery/gologger v1.1.67
 	github.com/projectdiscovery/katana v1.4.0
 	github.com/tdewolff/parse/v2 v2.8.20
+	golang.org/x/net v0.48.0
 )
 
 require (
@@ -112,7 +113,6 @@ require (
 	golang.org/x/crypto v0.46.0 // indirect
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
 	golang.org/x/mod v0.30.0 // indirect
-	golang.org/x/net v0.48.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 	golang.org/x/sys v0.39.0 // indirect
 	golang.org/x/text v0.32.0 // indirect

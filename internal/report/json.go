@@ -25,6 +25,7 @@ type JSONFinding struct {
 	Context  string         `json:"context,omitempty"`
 	Verify   *VerifyJSON    `json:"verify,omitempty"`
 	Map      *MapJSON       `json:"map,omitempty"`
+	New      bool           `json:"new,omitempty"` // DIFF: onceki taramada yok
 }
 
 // VerifyJSON hassas dosya dogrulama alani.
@@ -124,7 +125,9 @@ func buildJSON(in *Input, groups []*Group) []JSONFinding {
 					if !f.Weak {
 						a.f.Weak = false
 					}
-					if f.Context == model.CtxRequest || a.f.Context == "" {
+					// baglam onceligi: istek > rota > digerleri
+					if f.Context == model.CtxRequest || a.f.Context == "" ||
+						(f.Context == model.CtxRoute && a.f.Context != model.CtxRequest) {
 						a.f.Context = f.Context
 					}
 				}
@@ -152,6 +155,7 @@ func buildJSON(in *Input, groups []*Group) []JSONFinding {
 						}
 					}
 				}
+				f.New = in.Known != nil && f.Noise == "" && !in.Known[DiffKey(f.Type, f.Category, f.Value)]
 				if f.Type == model.KindSensitive {
 					f.Verify = &VerifyJSON{Status: verify.StRef}
 					if r, ok := best[gv{f.Category, f.Value}]; ok && in.VerifyOn {
@@ -168,7 +172,8 @@ func buildJSON(in *Input, groups []*Group) []JSONFinding {
 		src := model.Source{URL: m.JSURL, Hash: m.JSHash, Via: viaOf[m.JSURL]}
 		out = append(out, JSONFinding{Type: model.KindSourceMap, Category: m.Kind, Level: model.LevelMedium, Value: m.URL,
 			Domain: hostPort(m.JSURL), Sources: []model.Source{src},
-			Map: &MapJSON{Sources: m.N, WithContent: m.WithContent, VendorSkipped: m.Vendor}})
+			Map: &MapJSON{Sources: m.N, WithContent: m.WithContent, VendorSkipped: m.Vendor},
+			New: in.Known != nil && !in.Known[DiffKey(model.KindSourceMap, "", m.URL)]})
 	}
 	return out
 }
@@ -224,16 +229,19 @@ type Summary struct {
 	JSFound         int            `json:"js_found"`
 	JSDownloaded    int            `json:"js_downloaded"`
 	JSUnique        int            `json:"js_unique"`
+	InlineScripts   int            `json:"inline_scripts"`
 	Errors          int            `json:"errors"`
 	Skipped         int            `json:"skipped"`
 	Endpoints       int            `json:"endpoints"`
 	WebSockets      int            `json:"websockets"`
+	GraphQL         int            `json:"graphql"`
 	Secrets         SecretsSummary `json:"secrets"`
 	Cloud           int            `json:"cloud"`
 	SensitiveFiles  int            `json:"sensitive_files"`
 	SourceMaps      int            `json:"source_maps"`
 	EndpointsFolded int            `json:"endpoints_folded"`
 	Noise           int            `json:"noise"`
+	New             *int           `json:"new,omitempty"` // DIFF verildiyse: yeni bulgu sayisi
 	DurationS       int            `json:"duration_s"`
 }
 

@@ -23,6 +23,25 @@ type Katana struct {
 	// Errors crawl sirasinda olusan hedef hatalari (terminalde "katana hata ciktisi").
 	Errors []string
 	mu     sync.Mutex
+	page   func(Page)
+}
+
+// OnPage HTML sayfa govdeleri icin geri cagirim (inline script taramasi; ek istek yok).
+func (k *Katana) OnPage(fn func(Page)) { k.page = fn }
+
+// isHTML yanit HTML mi: Content-Type, yoksa govdenin basi.
+func isHTML(h map[string]string, body string) bool {
+	for k, v := range h {
+		if strings.EqualFold(k, "content-type") {
+			return strings.Contains(strings.ToLower(v), "html")
+		}
+	}
+	head := body
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	head = strings.ToLower(head)
+	return strings.Contains(head, "<html") || strings.Contains(head, "<!doctype html") || strings.Contains(head, "<script")
 }
 
 // Name crawler adi.
@@ -66,8 +85,12 @@ func (k *Katana) Crawl(ctx context.Context, targets []string, emit func(string))
 			}
 			emu.Lock()
 			defer emu.Unlock()
-			if ctx.Err() == nil {
-				emit(r.Request.URL)
+			if ctx.Err() != nil {
+				return
+			}
+			emit(r.Request.URL)
+			if k.page != nil && r.Response != nil && r.Response.Body != "" && isHTML(r.Response.Headers, r.Response.Body) {
+				k.page(Page{URL: r.Request.URL, Body: []byte(r.Response.Body)})
 			}
 		},
 	}

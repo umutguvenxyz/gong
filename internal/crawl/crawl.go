@@ -21,8 +21,28 @@ type Crawler interface {
 	Crawl(ctx context.Context, targets []string, emit func(url string)) error
 }
 
+// Page crawl sirasinda indirilen bir HTML sayfasi (inline script taramasi icin).
+type Page struct {
+	URL  string
+	Body []byte
+}
+
+// PageSource sayfa govdelerini de verebilen crawler (istege bagli arayuz). fn, Crawl
+// suresince emit ile ayni kurallarla (siralanmis) cagrilir.
+type PageSource interface {
+	OnPage(fn func(Page))
+}
+
 // Static sabit URL listesi donen sahte crawler (testler / bash fakebin/katana karsiligi).
-type Static struct{ URLs []string }
+// Pages: URL -> HTML govdesi (verilirse OnPage ile bildirilir).
+type Static struct {
+	URLs  []string
+	Pages map[string]string
+	page  func(Page)
+}
+
+// OnPage sayfa geri cagirimini ayarlar.
+func (s *Static) OnPage(fn func(Page)) { s.page = fn }
 
 // Name crawler adi.
 func (s *Static) Name() string { return "static" }
@@ -34,6 +54,9 @@ func (s *Static) Crawl(ctx context.Context, _ []string, emit func(string)) error
 			return ctx.Err()
 		}
 		emit(u)
+		if b, ok := s.Pages[u]; ok && s.page != nil {
+			s.page(Page{URL: u, Body: []byte(b)})
+		}
 	}
 	return nil
 }

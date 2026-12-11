@@ -42,7 +42,26 @@ type Input struct {
 	Gurultu    bool
 	KatlaEsik  int
 	KatlaOrnek int
+	// Known onceki taramanin bulgu anahtarlari (DiffKey); nil = fark modu kapali.
+	Known map[string]bool
 }
+
+// DiffKey iki tarama arasinda ayni bulguyu tanimlayan anahtar (JSON'daki tekillestirmeyle
+// ayni: secret ve hassas dosyada kategori de anahtarin parcasi).
+func DiffKey(k model.Kind, cat, val string) string {
+	switch k {
+	case model.KindSecret, model.KindSensitive:
+		return string(k) + "|" + cat + "|" + val
+	}
+	return string(k) + "||" + val
+}
+
+// isNew fark modunda bulgu onceki taramada yok mu.
+func (in *Input) isNew(f model.Finding) bool {
+	return in.Known != nil && f.Noise == "" && !in.Known[DiffKey(f.Kind, f.Category, f.Value)]
+}
+
+const newTag = "[yeni] "
 
 // Counts rapordan (tekillestirilmis) ozet sayilari; metin ve JSON ayni degerleri kullanir.
 // Sayimlar GURULTU'dan bagimsizdir.
@@ -51,6 +70,8 @@ type Counts struct {
 	High, Medium, Suspicious    int
 	Cloud, Sensitive            int
 	Maps, MapSources            int
+	GraphQL                     int
+	New                         int // fark modunda onceki taramada olmayan (gurultusuz) bulgu
 }
 
 // Secrets toplam (gurultusuz) secret sayisi.
@@ -63,6 +84,7 @@ type Built struct {
 	Cloud     []string // bolum 3
 	Sensitive string   // bolum 4
 	SourceMap string   // bolum 5
+	GraphQL   []string // bolum 6
 	Counts    Counts
 	Findings  []JSONFinding
 	Log       []string // -l log'una gidecek satirlar
@@ -78,7 +100,13 @@ func Build(in *Input) *Built {
 	b.cloud(in, groups)
 	b.sensitive(in, groups)
 	b.sourceMaps(in, logf)
+	b.graphQL(in, groups)
 	b.Findings = buildJSON(in, groups)
+	for _, f := range b.Findings {
+		if f.New {
+			b.Counts.New++
+		}
+	}
 	return b
 }
 
@@ -152,7 +180,9 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 			v, tag string
 			ws     bool
 			req    bool
+			route  bool
 			noise  bool
+			isNew  bool
 		}
 		var items []*item
 		inBlock := map[string]*item{}
@@ -184,8 +214,14 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 					tag = "[zayif] "
 				}
 				if it, ok := inBlock[f.Value]; ok {
+					if in.isNew(f) {
+						it.isNew = true
+					}
 					if f.Context == model.CtxRequest && f.Noise == "" {
 						it.req = true
+					}
+					if f.Context == model.CtxRoute && f.Noise == "" {
+						it.route = true
 					}
 					continue
 				}
@@ -196,7 +232,8 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 					}
 					continue
 				}
-				it := &item{v: f.Value, tag: tag, ws: f.Kind == model.KindWebSocket, req: f.Context == model.CtxRequest && f.Noise == "", noise: f.Noise != ""}
+				it := &item{v: f.Value, tag: tag, ws: f.Kind == model.KindWebSocket, noise: f.Noise != "",
+					req: f.Context == model.CtxRequest && f.Noise == "", route: f.Context == model.CtxRoute && f.Noise == "", isNew: in.isNew(f)}
 				inBlock[f.Value] = it
 				items = append(items, it)
 			}
@@ -207,10 +244,13 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 		if len(items) == 0 {
 			continue
 		}
-		// AST "request" baglamli degerler blogun en ustunde (bilincli fark; bkz. README)
+		// AST "request" baglamli degerler blogun en ustunde, sonra rotalar (bilincli fark; bkz. README)
 		sort.SliceStable(items, func(i, j int) bool {
 			if items[i].req != items[j].req {
 				return items[i].req
+			}
+			if items[i].route != items[j].route {
+				return items[i].route
 			}
 			return items[i].v < items[j].v
 		})
@@ -218,7 +258,7 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 		kc := map[string]int{}
 		if in.KatlaEsik > 0 {
 			for i, it := range items {
-				if it.noise || it.req {
+				if it.noise || it.req || it.route {
 					continue
 				}
 				if k := foldKey(it.v); k != "" {
@@ -257,11 +297,16 @@ func (b *Built) endpoints(in *Input, groups []*Group) {
 				}
 			}
 			pfx := ""
+			if it.isNew {
+				pfx = newTag
+			}
 			if it.ws {
-				pfx = "[ws] "
+				pfx += "[ws] "
 			}
 			if it.req && !it.ws { // [ws] zaten baglanti oldugunu soyler
 				pfx += "[istek] "
+			} else if it.route {
+				pfx += "[rota] "
 			}
 			if !it.noise {
 				c.API++
@@ -292,6 +337,7 @@ func (b *Built) secrets(in *Input, groups []*Group) {
 		targets map[string]bool
 		real    bool
 		noise   string
+		isNew   bool
 	}
 	all := map[string]*agg{}
 	nsz := map[string]bool{}
@@ -327,6 +373,9 @@ func (b *Built) secrets(in *Input, groups []*Group) {
 				} else {
 					a.noise = f.Noise
 				}
+				if in.isNew(f) {
+					a.isNew = true
+				}
 			}
 		}
 	}
@@ -336,7 +385,11 @@ func (b *Built) secrets(in *Input, groups []*Group) {
 	}
 	var rows []row
 	for line, a := range all {
-		t := "  " + model.PadRight(line, 55) + "  <= " + a.url
+		tag := ""
+		if a.isNew && a.real {
+			tag = newTag
+		}
+		t := "  " + tag + model.PadRight(line, 55) + "  <= " + a.url
 		if n := len(a.urls); n > 1 {
 			t += fmt.Sprintf("  (+%d kaynak)", n-1)
 		}
@@ -379,21 +432,59 @@ func cloudValue(f model.Finding) string {
 }
 
 func (b *Built) cloud(in *Input, groups []*Group) {
+	b.Cloud, b.Counts.Cloud = b.flatSection(in, groups, model.KindCloud, cloudValue)
+}
+
+// flatSection domain'siz duz liste bolumu (bulut, graphql): "  <deger>  <= <kaynak>".
+// Gurultu (.gongignore) satirlari GURULTU=1 degilse yazilmaz ve sayilmaz. n: gurultusuz
+// benzersiz satir sayisi.
+func (b *Built) flatSection(in *Input, groups []*Group, k model.Kind, val func(model.Finding) string) (lines []string, n int) {
 	set := map[string]bool{}
+	real := map[string]bool{}
+	noise := map[string]bool{}
 	for _, g := range groups {
 		for _, h := range g.Hashes {
 			for _, f := range in.Results[h] {
-				if f.Kind == model.KindCloud {
-					set["  "+model.PadRight(cloudValue(f), 55)+"  <= "+g.Display] = true
+				if f.Kind != k {
+					continue
 				}
+				v := val(f)
+				if f.Noise != "" {
+					noise[v] = true
+					if !in.Gurultu {
+						continue
+					}
+					v = "[gurultu:" + f.Noise + "] " + v
+				} else {
+					real[v] = true
+					if in.isNew(f) {
+						v = newTag + v
+					}
+				}
+				set["  "+model.PadRight(v, 55)+"  <= "+g.Display] = true
 			}
 		}
 	}
-	for l := range set {
-		b.Cloud = append(b.Cloud, l)
+	for v := range noise {
+		if !real[v] {
+			b.Counts.Noise++
+		}
 	}
-	sort.Strings(b.Cloud)
-	b.Counts.Cloud = len(b.Cloud)
+	for l := range set {
+		lines = append(lines, l)
+	}
+	sort.Strings(lines)
+	return lines, len(set) - countNoise(set)
+}
+
+func countNoise(set map[string]bool) int {
+	n := 0
+	for l := range set {
+		if strings.HasPrefix(l, "  [gurultu:") {
+			n++
+		}
+	}
+	return n
 }
 
 // --- bolum 4: hassas dosya referanslari ----------------------------------------------------
@@ -416,8 +507,11 @@ func bestVerify(rows []VerifyRow) map[gv]VerifyRow {
 
 func (b *Built) sensitive(in *Input, groups []*Group) {
 	type agg struct {
-		url  string
-		urls map[string]bool
+		url   string
+		urls  map[string]bool
+		real  bool
+		noise string
+		isNew bool
 	}
 	all := map[gv]*agg{}
 	for _, g := range groups {
@@ -432,6 +526,14 @@ func (b *Built) sensitive(in *Input, groups []*Group) {
 					a = &agg{url: g.Display, urls: map[string]bool{}}
 					all[k] = a
 				}
+				if f.Noise == "" {
+					a.real = true
+				} else {
+					a.noise = f.Noise
+				}
+				if in.isNew(f) {
+					a.isNew = true
+				}
 				if g.Display < a.url {
 					a.url = g.Display
 				}
@@ -444,7 +546,13 @@ func (b *Built) sensitive(in *Input, groups []*Group) {
 		order[n] = i + 1
 	}
 	keys := make([]gv, 0, len(all))
-	for k := range all {
+	for k, a := range all {
+		if !a.real {
+			b.Counts.Noise++
+			if !in.Gurultu {
+				continue
+			}
+		}
 		keys = append(keys, k)
 	}
 	rank := func(g string) int {
@@ -491,8 +599,17 @@ func (b *Built) sensitive(in *Input, groups []*Group) {
 		if len(a.urls) > 1 {
 			n = fmt.Sprintf("  [%d dosya]", len(a.urls))
 		}
-		fmt.Fprintf(&out, "  %s  <= %s%s%s\n", model.PadRight(k.v, 55), a.url, n, vs)
-		b.Counts.Sensitive++
+		tag := ""
+		switch {
+		case !a.real:
+			tag = "[gurultu:" + a.noise + "] "
+		case a.isNew:
+			tag = newTag
+		}
+		fmt.Fprintf(&out, "  %s  <= %s%s%s\n", model.PadRight(tag+k.v, 55), a.url, n, vs)
+		if a.real {
+			b.Counts.Sensitive++
+		}
 	}
 	b.Sensitive = out.String()
 }
@@ -508,7 +625,11 @@ func (b *Built) sourceMaps(in *Input, logf func(string)) {
 		if m.Kind == "gomulu" {
 			label = "(gomulu data: URI)"
 		}
-		fmt.Fprintf(&out, "  [map] %s  <= %s\n", label, m.JSURL)
+		tag := ""
+		if in.Known != nil && !in.Known[DiffKey(model.KindSourceMap, "", m.URL)] {
+			tag = newTag
+		}
+		fmt.Fprintf(&out, "  %s[map] %s  <= %s\n", tag, label, m.JSURL)
 		fmt.Fprintf(&out, "    kaynak: %d dosya (%d tanesi icerikli, %d vendor atlandi)\n", m.N, m.WithContent, m.Vendor)
 		shown := 0
 		for _, s := range m.Sources {
@@ -534,4 +655,21 @@ func (b *Built) sourceMaps(in *Input, logf func(string)) {
 		b.Counts.MapSources += m.N
 	}
 	b.SourceMap = out.String()
+}
+
+// --- bolum 6: GraphQL ----------------------------------------------------------------------
+
+func (b *Built) graphQL(in *Input, groups []*Group) {
+	b.GraphQL, _ = b.flatSection(in, groups, model.KindGraphQL, func(f model.Finding) string { return f.Value })
+	ops := map[string]bool{}
+	for _, g := range groups {
+		for _, h := range g.Hashes {
+			for _, f := range in.Results[h] {
+				if f.Kind == model.KindGraphQL && f.Noise == "" {
+					ops[f.Value] = true
+				}
+			}
+		}
+	}
+	b.Counts.GraphQL = len(ops)
 }

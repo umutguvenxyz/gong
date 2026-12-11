@@ -70,6 +70,7 @@ func BuildGroups(rows []Row, logf func(string)) []*Group {
 		}
 	}
 	isMap := map[string]bool{}
+	isInline := map[string]bool{}
 	type pair struct{ h, u string }
 	var pairs []pair
 	seen := map[pair]bool{}
@@ -77,20 +78,27 @@ func BuildGroups(rows []Row, logf func(string)) []*Group {
 		if r.Hash == "" || r.URL == "" {
 			continue
 		}
-		if r.Via == model.ViaMap {
-			isMap[r.URL] = true
+		u := r.URL
+		switch r.Via {
+		case model.ViaMap:
+			isMap[u] = true
+		case model.ViaInline: // sayfanin tum inline bloklari tek sayfa URL'si (#inline-N JSON'da kalir)
+			if i := strings.IndexByte(u, '#'); i >= 0 {
+				u = u[:i]
+			}
+			isInline[u] = true
 		}
 		kh := "h " + r.Hash
-		ku := "u " + normURL(r.URL)
+		ku := "u " + normURL(u)
 		if r.Via == model.ViaMap {
-			ku = "u " + r.URL
+			ku = "u " + u
 		}
 		add(kh)
 		add(ku)
 		if a, b := find(kh), find(ku); a != b {
 			parent[b] = a
 		}
-		if p := (pair{r.Hash, r.URL}); !seen[p] {
+		if p := (pair{r.Hash, u}); !seen[p] {
 			seen[p] = true
 			pairs = append(pairs, p)
 		}
@@ -98,6 +106,9 @@ func BuildGroups(rows []Row, logf func(string)) []*Group {
 	better := func(a, b string) bool {
 		if isMap[a] != isMap[b] {
 			return !isMap[a]
+		}
+		if isInline[a] != isInline[b] { // ayni icerik hem JS hem inline: JS URL'si gosterilir
+			return !isInline[a]
 		}
 		qa, qb := strings.ContainsAny(a, "?#"), strings.ContainsAny(b, "?#")
 		if qa != qb {
@@ -109,6 +120,9 @@ func BuildGroups(rows []Row, logf func(string)) []*Group {
 		return a < b
 	}
 	disp := func(u string) string {
+		if isInline[u] {
+			return u + " (inline)"
+		}
 		if !isMap[u] {
 			return u
 		}

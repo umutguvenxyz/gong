@@ -23,7 +23,7 @@ func (s *scan) writeReports() error {
 	b := report.Build(&report.Input{
 		Rows: s.rows, Results: s.results, Scope: s.sc, Maps: s.maps,
 		VerifyOn: c.Verify, Verify: s.verify,
-		Gurultu: c.Gurultu, KatlaEsik: c.KatlaEsik, KatlaOrnek: c.KatlaOrnek,
+		Gurultu: c.Gurultu, KatlaEsik: c.KatlaEsik, KatlaOrnek: c.KatlaOrnek, Known: s.known,
 	})
 	for _, l := range b.Log {
 		lg.logOnly(l)
@@ -46,12 +46,16 @@ func (s *scan) writeReports() error {
 			Tool: "gong", Version: config.Version, Started: isoDate(s.started), Finished: isoDate(s.o.Now()),
 			Args: c.ArgString, Targets: s.hosts, Findings: b.Findings,
 			Summary: report.Summary{
-				Crawled: s.nCrawl, JSFound: s.nQueue, JSDownloaded: s.nOK, JSUnique: s.nUniq,
-				Errors: s.nErr, Skipped: s.nAtla, Endpoints: cn.API, WebSockets: cn.WS,
+				Crawled: s.nCrawl, JSFound: s.nQueue, JSDownloaded: s.nOK, JSUnique: s.nUniq, InlineScripts: s.nInline,
+				Errors: s.nErr, Skipped: s.nAtla, Endpoints: cn.API, WebSockets: cn.WS, GraphQL: cn.GraphQL,
 				Secrets: report.SecretsSummary{High: cn.High, Medium: cn.Medium, Suspicious: cn.Suspicious},
 				Cloud:   cn.Cloud, SensitiveFiles: cn.Sensitive, SourceMaps: cn.Maps,
 				EndpointsFolded: cn.Folded, Noise: cn.Noise, DurationS: dur,
 			},
+		}
+		if s.known != nil {
+			n := cn.New
+			doc.Summary.New = &n
 		}
 		if err := writeFile(s.paths.json, func(w *bufio.Writer) error { return report.WriteJSON(w, doc) }); err != nil {
 			lg.say("    [!] JSON rapor yazilamadi: " + s.paths.json)
@@ -59,16 +63,30 @@ func (s *scan) writeReports() error {
 			jsonTxt = " | json: " + s.paths.json
 		}
 	}
+	if c.SARIF {
+		if err := writeFile(s.paths.sarif, func(w *bufio.Writer) error { return report.WriteSARIF(w, config.Version, b.Findings) }); err != nil {
+			lg.say("    [!] SARIF rapor yazilamadi: " + s.paths.sarif)
+		} else {
+			jsonTxt += " | sarif: " + s.paths.sarif
+		}
+	}
 	logTxt := ""
 	if s.paths.log != "" {
 		logTxt = " | log: " + s.paths.log
 	}
-	ws, fold, nz := "", "", ""
+	fold := ""
+	if s.known != nil {
+		fold = fmt.Sprintf(" | %d YENI bulgu (onceki: %s)", cn.New, c.Diff)
+	}
+	ws, nz := "", ""
 	if cn.WS != 0 {
 		ws = fmt.Sprintf(" (%d websocket)", cn.WS)
 	}
+	if cn.GraphQL != 0 {
+		ws += fmt.Sprintf(", %d graphql operasyonu", cn.GraphQL)
+	}
 	if cn.Folded != 0 {
-		fold = fmt.Sprintf(" | %d endpoint tekrar/katlandi", cn.Folded)
+		fold += fmt.Sprintf(" | %d endpoint tekrar/katlandi", cn.Folded)
 	}
 	if cn.Noise != 0 {
 		if c.Gurultu {
@@ -106,9 +124,12 @@ func (s *scan) writeText(b *report.Built) error {
 		p := func(l string) { w.WriteString(l + "\n") }
 		p("# gong — " + dateStr(s.o.Now()))
 		p("# hedef listesi: " + s.desc + " | komut: gong " + c.ArgString)
+		if s.known != nil {
+			p(fmt.Sprintf("# fark: %s ile karsilastirildi; [yeni] = onceki taramada yok (%d yeni bulgu)", c.Diff, b.Counts.New))
+		}
 		p("")
 		p("## 1) OLASI SECRET / TOKEN  (once bunlara bak; false-positive olabilir, dogrula)")
-		p("#    [yuksek] bilinen format (AKIA, AIza, ghp_, JWT, PEM..) | [orta] secret adi + guclu deger")
+		p("#    [yuksek] bilinen format (AWS, Azure, Google, GitHub, Slack, Stripe, OpenAI, JWT, PEM..; (base64) = kodlanmis) | [orta] secret adi + guclu deger")
 		p("#    [supheli] secret adi + zayif deger YA DA siradan ad + guclu deger")
 		if len(b.Secrets) == 0 {
 			p("  (bulunamadi)")
@@ -119,6 +140,7 @@ func (s *scan) writeText(b *report.Built) error {
 		p("")
 		p("## 2) API YOLLARI / ENDPOINTLER  (domain bazli)")
 		p("#    [ws] = WebSocket adresi (ws:// / wss://) | [istek] = AST: fetch / axios / xhr.open / WebSocket argumani (kesin istek)")
+		p("#    [rota] = uygulama sayfasi (React / Vue / Angular rota tablosu, Next.js sayfa listesi)")
 		w.WriteString(b.Endpoints)
 		p("")
 		p("## 3) BULUT SERVISLERI  (scope disi ama ilginc: firebase, s3, azure blob, api gateway... erisimi/izni elle kontrol et)")
@@ -148,6 +170,14 @@ func (s *scan) writeText(b *report.Built) error {
 			p("  (bulunamadi)")
 		} else {
 			w.WriteString(b.SourceMap)
+		}
+		p("")
+		p("## 6) GRAPHQL OPERASYONLARI  (query / mutation / subscription adlari; mutation'lar yetki testi icin iyi aday)")
+		if len(b.GraphQL) == 0 {
+			p("  (bulunamadi)")
+		}
+		for _, l := range b.GraphQL {
+			p(l)
 		}
 		return nil
 	})

@@ -177,12 +177,50 @@ var SensReportOrder = []string{"env", "db", "arsiv", "yedek", "anahtar", "log", 
 // SensCandRE: tirnakli, bosluk / virgul / tirnak / ters bolu icermeyen aday (JSON'daki \" kapanisi dahil).
 const SensCandRE = jq + "[^\"'`[:space:],\\\\]+\\\\?" + jq
 
-// DefaultSecretRE: bilinen formatli anahtarlar -> [yuksek].
+// DefaultSecretRE: bilinen formatli anahtarlar -> [yuksek]. Hepsi ayirt edici onek tasir
+// (yanlis pozitif dusuk). Tur adi icin secret.KnownType'a bak.
 var DefaultSecretRE = alt(
+	// AWS / Google / GitHub / GitLab / Slack / Stripe
 	`AKIA[0-9A-Z]{16}`, `ASIA[0-9A-Z]{16}`, `AIza[0-9A-Za-z_-]{35}`, `gh[pousr]_[0-9A-Za-z]{36}`,
-	`xox[baprs]-[0-9A-Za-z-]{10,48}`, `sk_live_[0-9A-Za-z]{16,}`, `pk_live_[0-9A-Za-z]{16,}`,
+	`github_pat_[0-9A-Za-z_]{82}`, `glpat-[0-9A-Za-z_-]{20}`,
+	`xox[baprs]-[0-9A-Za-z-]{10,48}`, `xapp-[0-9]-[A-Z0-9]+-[0-9]+-[0-9a-f]{64}`,
+	`https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[0-9A-Za-z]{20,}`,
+	`https://discord(app)?\.com/api/webhooks/[0-9]{15,}/[0-9A-Za-z_-]{40,}`,
+	`sk_live_[0-9A-Za-z]{16,}`, `pk_live_[0-9A-Za-z]{16,}`, `rk_live_[0-9A-Za-z]{16,}`,
+	// Azure
+	`AccountKey=[A-Za-z0-9+/]{86}==`, `SharedAccessKey=[A-Za-z0-9+/]{43}=`,
+	`[A-Za-z0-9_~.-]{3}8Q~[A-Za-z0-9_~.-]{34}`,
+	// Google OAuth / FCM
+	`ya29\.[0-9A-Za-z_-]{20,}`, `GOCSPX-[0-9A-Za-z_-]{28}`, `AAAA[0-9A-Za-z_-]{7}:[0-9A-Za-z_-]{140}`,
+	// yapay zeka
+	`sk-ant-[0-9A-Za-z_-]{32,}`, `sk-proj-[0-9A-Za-z_-]{40,}`, `sk-[0-9A-Za-z]{20}T3BlbkFJ[0-9A-Za-z]{20}`,
+	`hf_[A-Za-z]{34}`,
+	// e-posta / SMS / odeme
+	`SG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}`, `SK[0-9a-f]{32}`, `key-[0-9a-f]{32}`,
+	`[0-9a-f]{32}-us[0-9]{1,2}`, `shp(at|ca|pa|ss)_[0-9a-fA-F]{32}`,
+	`sq0atp-[0-9A-Za-z_-]{22}`, `sq0csp-[0-9A-Za-z_-]{43}`,
+	// paket / altyapi
+	`npm_[0-9A-Za-z]{36}`, `pypi-AgEIcHlwaS5vcmc[0-9A-Za-z_-]{50,}`, `dckr_pat_[0-9A-Za-z_-]{27}`,
+	`dop_v1_[0-9a-f]{64}`, `hvs\.[0-9A-Za-z_-]{24,}`, `lin_api_[0-9A-Za-z]{40}`,
+	`PMAK-[0-9a-f]{24}-[0-9a-f]{34}`, `ATATT3[0-9A-Za-z_=-]{100,}`, `glc_[0-9A-Za-z+/]{32,}`,
+	`[0-9]{8,10}:AA[0-9A-Za-z_-]{33}`,
+	// kimlik bilgili baglanti dizesi: mongodb://user:pass@host (her sema ayri dal: sabit onek
+	// hizli arama saglar, bkz. model.Grep)
+	connString("mongodb"), connString(`mongodb\+srv`), connString("postgres"), connString("postgresql"),
+	connString("mysql"), connString("redis"), connString("rediss"), connString("amqp"), connString("amqps"),
+	// Mapbox gizli token (sk.eyJ..; pk.eyJ.. herkese acik oldugu icin yok)
+	`sk\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}`,
+	// JWT / PEM / PGP
 	`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}`, `-----BEGIN [A-Z ]*PRIVATE KEY-----`,
+	`-----BEGIN PGP PRIVATE KEY BLOCK-----`,
 )
+
+// connString kimlik bilgili baglanti dizesi dali: <sema>://kullanici:sifre@host. Sablon
+// (${user}) ve tirnak / bosluk icermez.
+func connString(scheme string) string {
+	no := `[^:/@[:space:]"'` + "`" + `$\\{}]`
+	return scheme + `://` + no + `*:` + no + `+@[^[:space:]"'` + "`" + `\\]+`
+}
 
 // DefaultSecretAssignRE: isim = "deger" seklindeki TUM tirnakli atamalar (isim listesi YOK).
 // Ayiraclar:  key: "v"  key = "v"  "key":"v"  key === "v"  ("Authorization", "Bearer v")

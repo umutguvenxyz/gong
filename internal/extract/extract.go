@@ -6,7 +6,9 @@
 //	ham JS ──► on isleme ──► hassas dosya adaylari ──► scope (api / cloud / out)
 //	                    └──► API_RE adaylari (+ AST birlesik yollari) ──► scope
 //	                         ──► korunan / NOISE_RE ──► eleme kurallari ──► etiketler
-//	ham JS ──► secret (bilinen format + atama)       (secret'lar HER ZAMAN ham dosyada)
+//	ham JS ──► secret (bilinen format + atama + base64)  (secret'lar HER ZAMAN ham dosyada)
+//	         + AST'nin birlestirdigi parcali string'ler ("AK"+"IA..") -> bilinen formatlar
+//	ham JS ──► GraphQL operasyonlari, Next.js sayfa listesi (rota)
 package extract
 
 import (
@@ -72,13 +74,15 @@ type Result struct {
 
 // Counts log satiri sayaclari: [ara] api:N secret:N (...) gurultu:N hassas:N
 func (r *Result) Counts() string {
-	var api, sec, hi, me, su, nz, hs int
+	var api, sec, hi, me, su, nz, hs, gq int
 	for _, f := range r.Findings {
 		switch {
 		case f.Noise != "":
 			nz++
 		case f.Kind == model.KindEndpoint || f.Kind == model.KindWebSocket:
 			api++
+		case f.Kind == model.KindGraphQL:
+			gq++
 		case f.Kind == model.KindSecret:
 			sec++
 			switch f.Level {
@@ -94,7 +98,11 @@ func (r *Result) Counts() string {
 			hs++
 		}
 	}
-	return fmt.Sprintf("api:%d secret:%d (yuksek:%d orta:%d supheli:%d) gurultu:%d hassas:%d", api, sec, hi, me, su, nz, hs)
+	s := fmt.Sprintf("api:%d secret:%d (yuksek:%d orta:%d supheli:%d) gurultu:%d hassas:%d", api, sec, hi, me, su, nz, hs)
+	if gq > 0 {
+		s += fmt.Sprintf(" graphql:%d", gq)
+	}
+	return s
 }
 
 var staticExtRe = regexp.MustCompile(`\.(png|jpe?g|gif|svg|css|s[ac]ss|less|woff2?|ttf|eot|otf|ico|webp|avif|bmp|mp[34]|webm|ogg|wav|[mc]?jsx?|vue)$`)
@@ -160,8 +168,17 @@ func (e *Engine) Analyze(raw []byte) *Result {
 
 	// --- endpoint adaylari: genis yakala -> siniflandir -> korunan / NOISE_RE ---
 	cands := e.cand.Find(pre)
+	routes := map[string]bool{}
+	nr := nextRoutes(raw)
+	for _, r := range nr {
+		routes[r] = true
+		cands = append(cands, r)
+	}
 	if tree != nil {
 		cands = append(cands, tree.Joined...)
+		for r := range tree.Routes {
+			routes[r] = true
+		}
 	}
 	var kept []string
 	seen := map[string]bool{}
@@ -187,9 +204,10 @@ func (e *Engine) Analyze(raw []byte) *Result {
 	fctx := e.filter.Context(kept)
 	for _, v := range kept {
 		isReq := tree != nil && tree.Requests[v]
-		if isReq {
-			// AST: kesin istek. Eleme / etiket kurallari uygulanmaz; sadece yer tutucudan
-			// ibaret degerler (${t}/${e}) atilir.
+		isRoute := !isReq && routes[v]
+		if isReq || isRoute {
+			// AST: kesin istek / rota tablosu. Eleme / etiket kurallari uygulanmaz; sadece yer
+			// tutucudan ibaret degerler (${t}/${e}) atilir.
 			if e.filter.DropReason(v, fctx) == "sadece-sablon" {
 				continue
 			}
@@ -203,11 +221,17 @@ func (e *Engine) Analyze(raw []byte) *Result {
 		if lv := model.LowerASCII(v); strings.HasPrefix(lv, "ws://") || strings.HasPrefix(lv, "wss://") {
 			f.Kind, f.Category = model.KindWebSocket, "ws"
 		}
-		if isReq {
+		switch {
+		case isReq:
 			f.Context = model.CtxRequest
-		} else {
+		case isRoute:
+			f.Context = model.CtxRoute
+		default:
 			lb := e.labeler.Label(v, ctx)
 			f.Noise, f.Weak = lb.Noise, lb.Weak
+			if f.Noise == "" && nr != nil && nextInternal[v] {
+				f.Noise = "next-ic" // Next.js manifest'indeki /_app, /_error
+			}
 			switch {
 			case imports[v] && !strings.HasPrefix(model.StripQuery(v), "/"):
 				f.Context = model.CtxImport
@@ -218,8 +242,18 @@ func (e *Engine) Analyze(raw []byte) *Result {
 		add(f)
 	}
 
-	// --- secret'lar ham dosyadan ---
+	// --- secret'lar ham dosyadan (+ AST'nin birlestirdigi parcali string'ler) ---
 	for _, f := range e.secrets.Scan(raw) {
+		add(f)
+	}
+	if tree != nil && len(tree.Strings) > 0 {
+		for _, f := range e.secrets.ScanStrings(tree.Strings) {
+			add(f)
+		}
+	}
+
+	// --- GraphQL operasyonlari ---
+	for _, f := range graphQL(raw) {
 		add(f)
 	}
 	return res

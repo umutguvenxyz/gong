@@ -1,6 +1,7 @@
 // Package secret JS icindeki secret / token adaylarini bulur ve seviyelendirir.
 //
-//	[yuksek]  bilinen format: AKIA/ASIA, AIza, ghp_, xox*, sk_live/pk_live, JWT, PEM
+//	[yuksek]  bilinen format: AWS, Azure, Google, GitHub/GitLab, Slack, Stripe, OpenAI/Anthropic,
+//	          SendGrid, Twilio, npm, baglanti dizesi (user:pass@), JWT, PEM/PGP ... (config.DefaultSecretRE)
 //	[orta]    secret adi + GUCLU deger      clientSecret: "Qw7Er9Ty2Ui4Op6As8Df"
 //	[supheli] secret adi + ZAYIF deger      password: "Deneme54"
 //	          ya da siradan ad + GUCLU deger foo: "Zk3k9Lm2Pq8Rt5Vw1Xy4aaQ"
@@ -25,7 +26,7 @@ type Checker struct {
 	strict     bool
 	roots      map[string]bool
 	deny       map[string]bool
-	known      *regexp.Regexp // SECRET_RE (grep -o, leftmost-longest)
+	known      *model.Grep    // SECRET_RE (grep -o, leftmost-longest; dallara bolunmus hizli motor)
 	knownMatch *regexp.Regexp // SECRET_RE (degerin icinde gecme testi)
 	assign     *regexp.Regexp // SECRET_ASSIGN_RE (grep -oi)
 }
@@ -35,7 +36,7 @@ func New(secretRE, assignRE, roots, deny string, strict bool) (*Checker, error) 
 	c := &Checker{strict: strict, roots: wordSet(roots), deny: wordSet(deny)}
 	var err error
 	if secretRE != "" {
-		if c.known, err = model.CompileGrep(secretRE, false); err != nil {
+		if c.known, err = model.NewGrep(secretRE, false); err != nil {
 			return nil, err
 		}
 		c.knownMatch = regexp.MustCompile(secretRE)
@@ -64,30 +65,55 @@ func wordSet(s string) map[string]bool {
 // template / string birlestirmesi dahil). Satir sonlari atilmis metinde aranir.
 var pemBody = regexp.MustCompile("-----BEGIN [A-Z ]*PRIVATE KEY-----(\\\\+[rn]|[[:space:]]|[\"'`+,])*[A-Za-z0-9+/=]{64}")
 
+// knownTypes sirayla denenir: ilk eslesen tur adi. Onek (^) ya da icerik testi.
+var knownTypes = []struct {
+	re   *regexp.Regexp
+	name string
+}{
+	{regexp.MustCompile(`^(AKIA|ASIA)`), "aws-key"},
+	{regexp.MustCompile(`^(AIza|ya29\.|GOCSPX-)`), "google"},
+	{regexp.MustCompile(`^AAAA[\w-]{7}:`), "firebase-fcm"},
+	{regexp.MustCompile(`^(gh[pousr]_|github_pat_)`), "github"},
+	{regexp.MustCompile(`^glpat-`), "gitlab"},
+	{regexp.MustCompile(`^https://hooks\.slack\.com/`), "slack-webhook"},
+	{regexp.MustCompile(`^xox|^xapp-`), "slack"},
+	{regexp.MustCompile(`^https://discord`), "discord-webhook"},
+	{regexp.MustCompile(`^[spr]k_live_`), "stripe"},
+	{regexp.MustCompile(`^(AccountKey=|SharedAccessKey=)|8Q~`), "azure"},
+	{regexp.MustCompile(`^(sk-ant-|sk-proj-|sk-)`), "ai-api"},
+	{regexp.MustCompile(`^hf_`), "huggingface"},
+	{regexp.MustCompile(`^SG\.`), "sendgrid"},
+	{regexp.MustCompile(`^SK[0-9a-f]{32}$`), "twilio"},
+	{regexp.MustCompile(`^key-`), "mailgun"},
+	{regexp.MustCompile(`-us[0-9]{1,2}$`), "mailchimp"},
+	{regexp.MustCompile(`^shp(at|ca|pa|ss)_`), "shopify"},
+	{regexp.MustCompile(`^sq0`), "square"},
+	{regexp.MustCompile(`^(npm_|pypi-|dckr_pat_)`), "paket-token"},
+	{regexp.MustCompile(`^(dop_v1_|hvs\.|lin_api_|PMAK-|ATATT3|glc_)`), "servis-token"},
+	{regexp.MustCompile(`^[0-9]{8,10}:AA`), "telegram-bot"},
+	{regexp.MustCompile(`^(mongodb|postgres|mysql|redis|amqp)[a-z+]*://`), "baglanti-dizesi"},
+	{regexp.MustCompile(`^sk\.eyJ`), "mapbox"},
+	{regexp.MustCompile(`^eyJ`), "jwt"},
+	{regexp.MustCompile(`PRIVATE KEY`), "private-key"},
+}
+
 // KnownType bilinen formatli anahtarin turu.
 func KnownType(k string) string {
-	switch {
-	case strings.HasPrefix(k, "AKIA"), strings.HasPrefix(k, "ASIA"):
-		return "aws-key"
-	case strings.HasPrefix(k, "AIza"):
-		return "google-api"
-	case len(k) > 3 && k[0] == 'g' && k[1] == 'h' && strings.ContainsRune("pousr", rune(k[2])) && k[3] == '_':
-		return "github"
-	case strings.HasPrefix(k, "xox"):
-		return "slack"
-	case strings.HasPrefix(k, "sk_live_"), strings.HasPrefix(k, "pk_live_"):
-		return "stripe"
-	case strings.HasPrefix(k, "eyJ"):
-		return "jwt"
-	case strings.Contains(k, "PRIVATE KEY"):
-		return "private-key"
+	for _, t := range knownTypes {
+		if t.re.MatchString(k) {
+			return t.name
+		}
 	}
 	return "secret"
 }
 
-// Scan ham dosya icerigindeki secret bulgularini dondurur (sirasi: bilinen formatlar,
-// sonra atamalar ilk gorulme sirasiyla).
+// Scan ham dosya icerigindeki secret bulgularini dondurur. Sira: bilinen formatlar,
+// Basic auth, base64 icinden cozulenler, sonra atamalar ilk gorulme sirasiyla.
 func (c *Checker) Scan(raw []byte) []model.Finding {
+	return c.scan(raw, true)
+}
+
+func (c *Checker) scan(raw []byte, decode bool) []model.Finding {
 	var out []model.Finding
 	known := c.knownKeys(raw)
 
@@ -113,10 +139,28 @@ func (c *Checker) Scan(raw []byte) []model.Finding {
 		K[k] = true
 		out = append(out, model.Finding{Kind: model.KindSecret, Category: KnownType(k), Level: model.LevelHigh, Value: k})
 	}
+	if decode {
+		out = append(out, c.decoded(raw, K)...)
+	}
 	if c.assign == nil {
 		return out
 	}
 	return append(out, c.assignments(raw, known, K)...)
+}
+
+// ScanStrings disaridan verilen degerlerde (AST'nin birlestirdigi "AK"+"IA.." gibi parcali
+// string'ler) sadece bilinen formatlari arar.
+func (c *Checker) ScanStrings(strs []string) []model.Finding {
+	var out []model.Finding
+	for _, s := range strs {
+		for _, k := range c.knownKeys([]byte(s)) {
+			if strings.Contains(k, "PRIVATE KEY") {
+				continue // tek basina baslik: Scan'deki govde kontrolu burada yapilamaz
+			}
+			out = append(out, model.Finding{Kind: model.KindSecret, Category: KnownType(k), Level: model.LevelHigh, Value: k})
+		}
+	}
+	return out
 }
 
 func (c *Checker) knownKeys(raw []byte) []string {
@@ -125,7 +169,7 @@ func (c *Checker) knownKeys(raw []byte) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
-	model.GrepO(c.known, raw, func(m []byte) {
+	c.known.Each(raw, func(m []byte) {
 		if k := string(m); !seen[k] {
 			seen[k] = true
 			out = append(out, k)
@@ -233,7 +277,11 @@ func (c *Checker) assignments(raw []byte, known []string, K map[string]bool) []m
 		if nm != "" {
 			val = nm + `: "` + v + `"`
 		}
-		f := model.Finding{Kind: model.KindSecret, Category: "atama", Level: levelOf(lv), Value: val, Noise: nz}
+		cat := "atama"
+		if svc := ServiceOf(nm); svc != "" {
+			cat = svc
+		}
+		f := model.Finding{Kind: model.KindSecret, Category: cat, Level: levelOf(lv), Value: val, Noise: nz}
 		if e, ok := best[w]; ok {
 			if (e.f.Noise != "" && nz == "") || ((e.f.Noise != "") == (nz != "") && lv < e.level) {
 				e.f, e.level = f, lv
