@@ -50,6 +50,7 @@ Ornekler:
   subfinder -d hedef.com | gong
   DEPTH=3 KTIME=10m gong domains.txt -l   # daha derin / uzun crawl
   KTIME=0 gong hedef.com                  # sure siniri yok
+  gong hedef.com/assets/app.js            # tek JS dosyasi: crawl yok, sadece onu tara
   KEEP_JS=1 gong domains.txt -q
   gong hedef.com --diff dunku.json --sarif`
 

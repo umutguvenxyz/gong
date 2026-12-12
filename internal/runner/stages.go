@@ -104,14 +104,32 @@ func (s *scan) run(ctx context.Context) error {
 		lg.say(fmt.Sprintf("%s [*] pasif: %s arka planda calisiyor (%d domain)", lg.ts(), s.passive.Name(), len(s.hosts)))
 	}
 
-	// --- 1) crawl ---
-	jsURLs, err := s.crawl(ctx)
-	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
+	// --- 1) crawl (dogrudan JS hedefleri crawl edilmez, aynen indirilir) ---
+	direct, crawlLines := splitDirect(s.lines)
 	var queue []job
+	inQueue := map[string]bool{}
+	for _, u := range direct {
+		inQueue[u] = true
+		queue = append(queue, job{idx: len(queue), url: u, via: model.ViaDirect, timeout: 30 * time.Second})
+	}
+	var jsURLs []string
+	if len(crawlLines) > 0 {
+		var err error
+		jsURLs, err = s.crawl(ctx, crawlLines)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+	} else {
+		lg.say(fmt.Sprintf("%s [*] 1/4 crawl yok: %d dogrudan JS hedefi", lg.ts(), len(direct)))
+	}
+	if len(direct) > 0 && len(crawlLines) > 0 {
+		lg.say(fmt.Sprintf("%s     -> +%d dogrudan JS hedefi (crawl edilmeden indirilecek)", lg.ts(), len(direct)))
+	}
 	for _, u := range jsURLs {
-		queue = append(queue, job{idx: len(queue), url: u, via: model.ViaKatana, timeout: 30 * time.Second})
+		if !inQueue[u] {
+			inQueue[u] = true
+			queue = append(queue, job{idx: len(queue), url: u, via: model.ViaKatana, timeout: 30 * time.Second})
+		}
 	}
 
 	// --- 1c) pasif sonuclari birlestir ---
@@ -127,7 +145,7 @@ func (s *scan) run(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}
-		alive, nraw, ncand := s.mergePassive(ctx, po.urls, jsURLs)
+		alive, nraw, ncand := s.mergePassive(ctx, po.urls, append(direct, jsURLs...))
 		for _, u := range alive {
 			queue = append(queue, job{idx: len(queue), url: u, via: model.ViaPassive, timeout: c.PMaxTime})
 		}
@@ -167,14 +185,14 @@ func (s *scan) run(ctx context.Context) error {
 }
 
 // crawl katana (ya da sahte crawler) ile JS URL'lerini toplar ve filtreler.
-func (s *scan) crawl(ctx context.Context) ([]string, error) {
+func (s *scan) crawl(ctx context.Context, lines []string) ([]string, error) {
 	c, lg := s.c, s.lg
 	t0 := lg.elapsed()
 	kt := ""
 	if c.KTime > 0 {
 		kt = ", hedef basina max " + strings.TrimSuffix(strings.TrimSuffix(c.KTime.String(), "0s"), "0m")
 	}
-	lg.say(fmt.Sprintf("%s [*] 1/4 Katana crawl: %d hedef, derinlik=%d%s", lg.ts(), len(s.lines), c.Depth, kt))
+	lg.say(fmt.Sprintf("%s [*] 1/4 Katana crawl: %d hedef, derinlik=%d%s", lg.ts(), len(lines), c.Depth, kt))
 	if !c.Verbose {
 		lg.say("         (gezilen her URL'yi gormek icin -v; sadece bulunan JS'ler listelenir)")
 	}
@@ -212,7 +230,7 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 		}
 		if lg.progressOn() && s.nCrawl%40 == 0 {
 			lg.mu.Lock()
-			fmt.Fprintf(lg.errw, "\r    crawl: %d URL gezildi | %d JS | ~%d/%d host   ", s.nCrawl, s.nJS, len(hosts), len(s.lines))
+			fmt.Fprintf(lg.errw, "\r    crawl: %d URL gezildi | %d JS | ~%d/%d host   ", s.nCrawl, s.nJS, len(hosts), len(lines))
 			lg.mu.Unlock()
 		}
 	}
@@ -222,10 +240,10 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 		ps.OnPage(s.onPage)
 		inl = "on"
 	}
-	err := s.crawler.Crawl(ctx, s.lines, emit)
+	err := s.crawler.Crawl(ctx, lines, emit)
 	if lg.progressOn() {
 		lg.mu.Lock()
-		fmt.Fprintf(lg.errw, "\r    crawl: %d URL gezildi | %d JS | ~%d/%d host            \n", s.nCrawl, s.nJS, len(hosts), len(s.lines))
+		fmt.Fprintf(lg.errw, "\r    crawl: %d URL gezildi | %d JS | ~%d/%d host            \n", s.nCrawl, s.nJS, len(hosts), len(lines))
 		lg.mu.Unlock()
 	}
 	lg.say(fmt.Sprintf("%s     -> %d URL gezildi, %d JS URL alindi, %d elendi (%ds)", lg.ts(), s.nCrawl, s.nJS, s.nSkip, lg.elapsed()-t0))
@@ -249,6 +267,29 @@ func (s *scan) crawl(ctx context.Context) ([]string, error) {
 		}
 	}
 	return js, err
+}
+
+// splitDirect hedef satirlarini ayirir: yolu .js / .mjs / .cjs ile biten satirlar dogrudan
+// indirilecek JS URL'leridir (sema yoksa https://), gerisi crawl'a gider. Kullanici dosyayi
+// acikca istedigi icin vendor / 3rd-party filtresi uygulanmaz; scope zaten hedefin hostu.
+func splitDirect(lines []string) (direct, rest []string) {
+	seen := map[string]bool{}
+	for _, l := range lines {
+		u := strings.Fields(l)[0]
+		if !strings.Contains(u, "://") {
+			u = "https://" + u
+		}
+		u = crawl.StripFragment(u)
+		if crawl.IsJS(u) {
+			if !seen[u] {
+				seen[u] = true
+				direct = append(direct, u)
+			}
+			continue
+		}
+		rest = append(rest, l)
+	}
+	return direct, rest
 }
 
 // onPage katana'nin indirdigi HTML sayfasindaki gomulu script'leri kaydeder (scope ici,

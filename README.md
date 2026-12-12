@@ -43,6 +43,7 @@ gong domains.txt -w -l -o result.txt      # list file + archive sources + log fi
 subfinder -d target.com | gong            # targets from stdin
 DEPTH=3 KTIME=10m gong domains.txt -l     # deeper / longer crawl (defaults: DEPTH=2, KTIME=2m)
 KTIME=0 gong target.com                   # no crawl time limit
+gong target.com/assets/app.js             # a single JS file: no crawl, scan just that file
 VERIFY=1 gong target.com                  # check sensitive file references (HEAD + Range 0-2047)
 gong target.com --diff yesterday.json     # mark findings that are new since the last scan
 gong target.com --sarif                   # also write result.sarif (GitHub code scanning / CI)
@@ -152,7 +153,7 @@ sections 1–5 (plus section 6, GraphQL), `[level][type]`, `<= url`, `===== host
 
 `type`: `secret endpoint websocket graphql cloud sensitive_file source_map` · optional fields: `noise` (rule name),
 `weak`, `context` (`request` / `route` / `import` / `event`), `verify`, `map`, `new`, `sources[].map_source` ·
-`via`: `katana passive map inline` · `summary.new` only with `--diff`.
+`via`: `katana passive map inline direct` · `summary.new` only with `--diff`.
 The summary numbers are exactly the text report's numbers.
 
 ## Design
@@ -269,6 +270,8 @@ v1.4.0, the newest release that builds with Go 1.24/1.25 without a toolchain dow
   the bash version; secrets differ only by additions (new formats, decoded values) and by the category of
   assignments whose name contains a service (`[stripe]` instead of `[atama]`, same level).
 - **New outputs**: SARIF, `--diff`, `.gongignore`.
+- **Direct JS targets**: a target whose path ends in `.js` / `.mjs` / `.cjs` (`target.com/assets/app.js`) is not
+  crawled; it is downloaded and analysed as is (`"via": "direct"`, no vendor filter). It can be mixed with other targets.
 - **Safer crawl defaults**: `DEPTH=2` (bash: 3) and `KTIME=2m` per target (bash: unlimited). Depth 3 plus JS
   scraping can mean thousands of requests on large or SPA sites; use `DEPTH=3 KTIME=0` for the old behaviour.
 - **Passive URLs are scope-checked** before any request (archives can return other hosts); liveness check is

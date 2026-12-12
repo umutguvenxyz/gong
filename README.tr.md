@@ -40,6 +40,7 @@ gong domains.txt -w -l -o sonuc.txt
 subfinder -d hedef.com | gong
 DEPTH=3 KTIME=10m gong domains.txt -l   # daha derin / uzun (varsayılan: DEPTH=2, KTIME=2m)
 KTIME=0 gong hedef.com                  # süre sınırı yok
+gong hedef.com/assets/app.js            # tek JS dosyası: crawl yok, sadece onu tara
 VERIFY=1 gong hedef.com           # hassas dosya referanslarını kontrol et (HEAD + Range 0-2047)
 gong hedef.com --diff dunku.json  # önceki taramada olmayan bulguları [yeni] diye işaretle
 gong hedef.com --sarif            # sonuc.sarif de yaz (GitHub code scanning / CI)
@@ -81,7 +82,7 @@ Metin biçimi **bash sürümüyle aynıdır** (bölüm 1-5, `[seviye][tur]`, `<=
 JSON: `tool, version, started, finished, args, targets, summary{…}, findings[]`; bulgu alanları
 `type, category, level, value, domain, sources[{url,hash,via,map_source?}], noise?, weak?, context?, verify?, map?, new?`.
 `type`: `secret endpoint websocket graphql cloud sensitive_file source_map`; `context`: `request route import event`;
-`via`: `katana passive map inline`. Özette `inline_scripts`, `graphql` ve (`--diff` ile) `new` alanları var.
+`via`: `katana passive map inline direct`. Özette `inline_scripts`, `graphql` ve (`--diff` ile) `new` alanları var.
 Özet sayıları metin raporla birebir aynıdır ve `GURULTU`'dan bağımsızdır.
 
 ## Değişmez ilkeler
@@ -115,6 +116,8 @@ Paket yapısı, boru hattı, AST bağlam tablosu, gürültü kuralı adları ve 
   fark sadece eklemeler (yeni formatlar, çözülen değerler) ve adında servis geçen atamaların kategorisidir
   (`[atama]` yerine `[stripe]`, seviye aynı).
 - Yeni çıktılar: SARIF, `--diff`, `.gongignore`.
+- Yolu `.js` / `.mjs` / `.cjs` ile biten hedef (`hedef.com/assets/app.js`) crawl edilmez, doğrudan indirilip
+  analiz edilir (`"via": "direct"`, vendor filtresi uygulanmaz); listede diğer hedeflerle karışık verilebilir.
 - Daha güvenli crawl varsayılanları: `DEPTH=2` (bash: 3) ve hedef başına `KTIME=2m` (bash: sınırsız). Derinlik 3 +
   JS taraması büyük / SPA sitelerde binlerce istek demek; eski davranış için `DEPTH=3 KTIME=0`.
 - Pasif (arşiv) URL'leri istekten önce scope kontrolünden geçer; canlılık kontrolü yerleşik (httpx gerekmez).

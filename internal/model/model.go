@@ -62,6 +62,7 @@ const (
 	ViaPassive = "passive"
 	ViaMap     = "map"
 	ViaInline  = "inline" // HTML sayfasindaki <script> / gomulu JSON (katana'nin cektigi sayfa)
+	ViaDirect  = "direct" // hedef olarak dogrudan verilen JS URL'si (gong x.com/app.js; crawl yok)
 )
 
 // MapSep, source map kaynaginin URL'sinde map URL'si ile kaynak yolunu ayirir:
